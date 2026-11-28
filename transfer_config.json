@@ -1,0 +1,59 @@
+{
+  "_comment": "Two-way transfer configuration between PC-1 (Origin Prep Machine) and PC-2 (RTX 3060 12GB Execution Machine). GitHub transport is enabled as primary; archive_only ALWAYS executes as a guaranteed local backup.",
+  "origin_pc": {
+    "hostname": "DESKTOP-PK7H1PN",
+    "username": "user",
+    "os": "Windows",
+    "os_version": "Microsoft Windows NT 10.0.26300.0",
+    "workspace_dir": "C:/Side projects/AI lab/geologicmap/outcrop_research",
+    "python_version": "3.14.6",
+    "detected_tools": {
+      "git": true,
+      "ssh": true,
+      "scp": true,
+      "tailscale": false,
+      "latex": false
+    },
+    "detected_cloud_dirs": [
+      "C:/Users/user/OneDrive"
+    ]
+  },
+  "transport_priority": [
+    "git",
+    "scp",
+    "synced_folder",
+    "archive_only"
+  ],
+  "git": {
+    "enabled": true,
+    "remote_name": "origin",
+    "remote_url": "https://github.com/kimbolt1109/outcrop-research.git",
+    "return_branch": "results/rtx3060-complete",
+    "commit_message": "Complete RTX 3060 Stage B experiments, figures, verified paper, and review report",
+    "max_retries": 3
+  },
+  "scp": {
+    "enabled": false,
+    "host": "",
+    "port": 22,
+    "user": "user",
+    "identity_file": "",
+    "remote_dest_dir": "C:/Side projects/AI lab/geologicmap/outcrop_research/return_payload",
+    "verify_remote_sha256": true,
+    "remote_os": "windows"
+  },
+  "synced_folder": {
+    "enabled": false,
+    "local_sync_dir_on_pc2": "",
+    "origin_sync_dir_hint": "C:/Users/user/OneDrive/OUTCROP_RETURN",
+    "subfolder": "outcrop_return_payload"
+  },
+  "archive_only": {
+    "enabled": true,
+    "output_dir": "return_payload",
+    "bundle_filename": "OUTCROP_RETURN_BUNDLE.zip",
+    "manifest_filename": "RETURN_MANIFEST.sha256",
+    "receipt_filename": "RETURN_RECEIPT.json",
+    "max_checkpoint_mb": 50
+  }
+}

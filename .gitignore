@@ -1,0 +1,37 @@
+# Python & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+.venv/
+venv/
+
+# Heavy artifacts excluded from git transport
+data/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+results/_smoke_test/
+figures/_smoke_test/
+return_payload/
+OUTCROP_TO_3060_BUNDLE.zip
+TRANSFER_MANIFEST.sha256
+
+# LaTeX build intermediates
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.log
+paper/*.out
+paper/*.toc
+paper/*.fls
+paper/*.fdb_latexmk
+paper/*.synctex.gz
+
+# OS files
+.DS_Store
+Thumbs.db

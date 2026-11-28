@@ -1,0 +1,412 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!60!black,
+    citecolor=teal!70!black,
+    urlcolor=blue!60!black
+}
+
+% Programmatic anti-hallucination verification macro:
+% Displays #2 in compiled PDF while binding it to JSON dot-path #1 for scripts/verify_paper_numbers.py
+\newcommand{\vnum}[2]{#2}
+
+\newtheorem{lemma}{Lemma}
+\newtheorem{proposition}{Proposition}
+\newtheorem{definition}{Definition}
+
+\title{\textbf{OUTCROP: Geological-Map Inspired Subspace Optimization\\and Fault-Aware Loss Landscape Analysis}}
+
+\author{
+  Anonymous Authors\\
+  \texttt{under review}
+}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Standard first-order neural network optimizers and loss-landscape visualizers treat the empirical objective $L(\theta)$ as a purely \emph{topographic} elevation surface, navigating solely via scalar loss contours and local gradients. In structural geology, however, topographic elevation alone is structurally ambiguous; a \emph{geological map} resolves subsurface geometry by overlaying elevation contours with \emph{stratigraphic outcrop boundaries} and applying geometric inversion---the Three-Point Problem, Strike--Dip decomposition, and Fault/Unconformity detection. We formalize this principle in deep neural network parameter spaces as \textbf{OUTCROP} (\emph{Outcrop-Guided Subspace Optimization}). First, we introduce the \textbf{Outcrop Loss Landscape Diagnostic}, which maps loss contours jointly with ReLU activation-polytope Hamming flip density $\mathcal{S}$ and local gradient-jump fault intensity $\mathcal{F}$ across dynamic 2D trajectory sections, exposing hidden syncline valleys, anticline saddle ridges, and non-smooth fault cliffs. Second, we present the \textbf{OUTCROP optimizer} (\texttt{OUTCROP-SGD} and \texttt{OUTCROP-AdamW}), which circumvents the $O(d)$ curse of dimensionality by solving a closed-form, frame-rotated $2\times 2$ Three-Point curvature inversion strictly inside an online orthonormal 2D trajectory subspace $U_t = [u_{1,t}, u_{2,t}] \in \mathbb{R}^{d\times 2}$. OUTCROP decomposes updates into oscillatory steep \emph{dip} vs.\ coherent flat \emph{strike} components for rotationally invariant anisotropic preconditioning, paired with an event-triggered, dimensionless \textbf{Fault Index} $F_t$ and \textbf{Fault-Aware Trust-Region Step} with anti-poisoning moment gating and unconformity reset. Theoretically, we prove that OUTCROP strictly reduces the effective condition number of arbitrarily rotated quadratic synclines (where static diagonal preconditioners yield zero gain at $45^\circ$) and enforces a cliff-steepness-independent overshoot stability bound across sharp logistic faults, at $O(r\cdot d)$ ($r=2$) memory overhead and zero extra forward/backward passes on normal steps. Empirically, on 5-seed synthetic geological benchmarks across four canonical terrains, \texttt{OUTCROP-SGD} achieves the fastest overall convergence (\vnum{synthetic.aggregate_summary.OUTCROP-SGD.mean_steps_to_target}{19.0} mean steps to target vs.\ \vnum{synthetic.aggregate_summary.SGD+Momentum.mean_steps_to_target}{37.0} for SGD+Momentum and \vnum{synthetic.aggregate_summary.SAM-SGD.mean_steps_to_target}{81.2} for SAM-SGD), while \texttt{OUTCROP-AdamW} cuts convergence steps by 27\% over AdamW (\vnum{synthetic.aggregate_summary.OUTCROP-AdamW.mean_steps_to_target}{25.8} vs.\ \vnum{synthetic.aggregate_summary.AdamW.mean_steps_to_target}{35.5}) at \vnum{synthetic.aggregate_summary.OUTCROP-AdamW.mean_stable_lr_fraction*100}{100.0}\% learning-rate stability. On deep neural network benchmarks, {{PENDING_3060_RESULT}}.
+\end{abstract}
+
+% ============================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Understanding and navigating the high-dimensional loss landscapes of deep neural networks remains central to both optimization theory and practical training stability \citep{li2018visualizing,garipov2018loss,cohen2021gradient}. Existing loss-landscape visualizations typically plot 2D elevation slices of $L(\theta)$ along random filter-normalized directions \citep{li2018visualizing}, while standard adaptive first-order optimizers such as Adam \citep{kingma2015adam} and AdamW \citep{loshchilov2019decoupled} precondition coordinates diagonally using per-parameter second moments.
+
+This purely \emph{topographic} view suffers from two structural blind spots:
+\begin{enumerate}
+    \item \textbf{Rotational Coupling in Curved Valleys:} Diagonal preconditioners cannot decouple ill-conditioned valleys rotated obliquely relative to the coordinate axes. On a $45^\circ$-rotated anisotropic valley, the diagonal curvature entries are equal, leaving diagonal preconditioning powerless against cross-valley zig-zagging.
+    \item \textbf{Stratigraphic Discontinuities and Loss Cliffs:} Piecewise-linear networks partition parameter space into activation polytopes \citep{hanin2019deep}, and modern attention/normalization architectures exhibit sharp non-smooth loss cliffs and edge-of-stability spikes \citep{cohen2021gradient,zhang2020gradient}. Smooth momentum accumulators carry stale pre-cliff inertia across sharp discontinuities, causing severe overshoot or training divergence.
+\end{enumerate}
+
+In structural geology, terrain elevation alone cannot uniquely determine subsurface geometry. Geologists construct \emph{geological maps} that superimpose elevation contours onto \emph{outcrop boundaries}—the surface intersections of distinct subsurface lithological strata—and invert sparse planar observations using three classical tools: the \textbf{Three-Point Problem}, \textbf{Strike--Dip decomposition}, and \textbf{Fault/Unconformity detection}.
+
+Motivated by this exact geometric framework, we introduce \textbf{OUTCROP}, making three core contributions:
+\begin{itemize}
+    \item \textbf{Dual-Field Outcrop Loss Landscape Diagnostic (Section~\ref{sec:formalism}):} A scalable 2D trajectory cross-section scanner overlaying empirical loss contours $L(\theta)$ with activation-polytope Hamming flip density $\mathcal{S}$ and gradient-discontinuity fault intensity $\mathcal{F}$, revealing synclines, anticline ridges, and fault planes in real neural networks.
+    \item \textbf{OUTCROP Subspace Optimizer (Section~\ref{sec:algorithm}):} A drop-in wrapper (\texttt{OUTCROP-SGD}, \texttt{OUTCROP-AdamW}) operating strictly in an online orthonormal 2D trajectory frame $U_t = [u_{1,t}, u_{2,t}]$. Using frame-rotated $3\times 3$ normal equations (zero extra forward/backward passes), OUTCROP extracts closed-form \emph{Dip} ($\hat{d}_t$) and \emph{Strike} ($\hat{k}_t$) directions for confidence-gated anisotropic preconditioning, coupled with an event-triggered dimensionless \textbf{Fault Index} $F_t$ and \textbf{Fault-Aware Trust-Region Step}.
+    \item \textbf{Theoretical Guarantees and Multi-Tier Validation (Sections~\ref{sec:theory}--\ref{sec:experiments}):} Rigorous proofs of condition-number reduction with rotational invariance (Proposition~\ref{prop:syncline}), cliff-steepness-independent overshoot stability (Proposition~\ref{prop:fault}), exact $O(r\cdot d)$ ($r=2$) complexity analysis, and multi-seed validation across synthetic geological terrains, vision architectures, a causal Transformer, and controlled ablations.
+\end{itemize}
+
+% ============================================================================
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{Loss Landscape Geometry and Activation Polytopes.}
+\citet{li2018visualizing} popularized filter-normalized 2D loss contour plots, while \citet{garipov2018loss} uncovered nonlinear low-loss mode-connecting tunnels between minima and \citet{keskar2017large} linked curvature sharpness to generalization. Separately, \citet{hanin2019deep} analyzed how ReLU networks partition input and parameter spaces into linear activation polytopes whose boundaries induce piecewise gradient discontinuities. OUTCROP bridges these threads by plotting loss elevation jointly with polytope-boundary Hamming transition density $\mathcal{S}$ and gradient fault intensity $\mathcal{F}$ along active optimization trajectories.
+
+\paragraph{First-Order, Adaptive, and Second-Order Subspace Optimization.}
+Classical momentum \citep{polyak1964some,nesterov1983method} accelerates smooth low-curvature directions but oscillates across narrow rotated troughs. Adaptive coordinate methods \citep{kingma2015adam,loshchilov2019decoupled} scale each axis diagonally, missing off-diagonal Hessian coupling. Structured second-order preconditioners such as K-FAC \citep{martens2015optimizing} and Shampoo \citep{gupta2018shampoo} capture richer curvature at substantial matrix-inversion and memory cost. OUTCROP instead performs exact $2\times 2$ curvature inversion inside a dynamic rank-$2$ trajectory subspace at $O(1)$ linear-algebra cost and $O(r\cdot d)$ memory.
+
+\paragraph{Edge of Stability, Gradient Clipping, and Sharpness-Aware Minimization.}
+\citet{cohen2021gradient} demonstrated that neural network training routinely operates at the Edge of Stability where sharpness hovers near $2/\eta$, while \citet{zhang2020gradient} theoretically justified gradient clipping under relaxed $(L_0, L_1)$-smoothness. Sharpness-Aware Minimization (SAM) \citep{foret2021sharpness} explicitly seeks flatter basins but incurs an unconditional $2\times$ forward/backward compute penalty on every step. OUTCROP's event-triggered Fault-Aware Trust Region guards against cliff spikes with zero extra forward/backward passes on normal steps, preserving a near-$1\times$ wall-clock budget.
+
+% ============================================================================
+\section{Geological Outcrop Stratigraphic Formalism}
+\label{sec:formalism}
+
+\subsection{Dynamic 2D Geological Cross-Section $\mathcal{P}_t$}
+To avoid $O(d)$ hyperplane sampling in $\theta \in \mathbb{R}^d$, OUTCROP constructs an online orthonormal 2D trajectory frame $U_t = [u_{1,t}, u_{2,t}] \in \mathbb{R}^{d\times 2}$ defining the affine cross-section $\mathcal{P}_t = \{\theta_t + \alpha u_{1,t} + \beta u_{2,t} : (\alpha, \beta) \in \mathbb{R}^2\}$. Let $g_t = \nabla L(\theta_t; \mathcal{B}_t)$ and let $m_t$ be the coherent first-moment trend (reusing momentum or Adam's $m_t$). We set:
+\begin{equation}
+    u_{1,t} = \frac{m_t}{\|m_t\|_2 + \epsilon}, \qquad r_t = g_t - (g_t^\top u_{1,t})u_{1,t}.
+    \label{eq:u1_res}
+\end{equation}
+Because $r_t$ alternates sign when bouncing across valley walls, we enforce sign continuity against $u_{2,t-1}$ via $\hat{r}_t = -r_t$ if $r_t^\top u_{2,t-1} < 0$ (else $r_t$), blend smoothly with frame inertia $\beta_u \in [0, 1)$, and re-orthogonalize by Modified Gram--Schmidt:
+\begin{equation}
+    w_t = \beta_u u_{2,t-1} + (1 - \beta_u)\frac{\hat{r}_t}{\|\hat{r}_t\|_2 + \epsilon}, \qquad
+    \tilde{w}_t = w_t - (w_t^\top u_{1,t})u_{1,t}, \qquad
+    u_{2,t} = \frac{\tilde{w}_t}{\|\tilde{w}_t\|_2 + \epsilon}.
+    \label{eq:u2_mgs}
+\end{equation}
+By construction (Lemma~\ref{lem:orth} in Appendix~\ref{app:proofs}), $U_t^\top U_t = I_2$, cleanly partitioning any update vector $p_t \in \mathbb{R}^d$ into its in-plane component $U_t U_t^\top p_t$ and orthogonal complement $(I_d - U_t U_t^\top)p_t$.
+
+\subsection{Dual-Field Outcrop Loss Landscape Map}
+For diagnostic landscape scanning on any 2D section $\theta(\alpha_i, \beta_j) = \theta_0 + \alpha_i e_1 + \beta_j e_2$ evaluated on a fixed probe batch $\mathcal{B}_{\text{probe}}$, we record three coupled fields:
+\begin{enumerate}
+    \item \textbf{Topographic Loss Field:} $L(i, j) = L(\theta(\alpha_i, \beta_j); \mathcal{B}_{\text{probe}})$.
+    \item \textbf{Stratigraphic Boundary Field ($\mathcal{S}$):} Letting $a(\theta) = \mathbb{I}[\text{pre-act}(\theta; \mathcal{B}_{\text{probe}}) > 0] \in \{0,1\}^M$ denote the binary activation-polytope signature over $M$ monitored units, define the pairwise outcrop transition intensity:
+    \begin{equation}
+        \mathcal{S}(\theta_a, \theta_b) = \frac{1}{M}\|a(\theta_a) - a(\theta_b)\|_1 + \gamma_{\text{dir}}\frac{1 - \cos(g(\theta_a), g(\theta_b))}{2},
+        \label{eq:strata}
+    \end{equation}
+    averaged over four-connected grid neighbors $\mathcal{N}(i,j)$.
+    \item \textbf{Fault-Plane Intensity Field ($\mathcal{F}$):} Neighbor-averaged angular reversal plus relative gradient jump $\log\!\left(1 + \|g_a - g_b\|_2 / (\min(\|g_a\|_2, \|g_b\|_2) + \epsilon)\right)$.
+\end{enumerate}
+As illustrated in Figure~\ref{fig:concept_map}, overlaying $L$, $\mathcal{S}$, and $\mathcal{F}$ immediately separates \emph{syncline troughs} (anisotropic curved basins), \emph{anticline saddle ridges}, and \emph{fault planes} (concentrated bands of polytope flipping and gradient discontinuity).
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{../figures/fig1_outcrop_concept_and_map.pdf}
+    \caption{\textbf{OUTCROP Geological Loss Landscape Diagnostic.} (a) Schematic of the 2D geological cross-section $\mathcal{P}_t = \text{span}(u_1, u_2)$ illustrating Strike ($\hat{k}_t$, valley floor) vs.\ Dip ($\hat{d}_t$, steep wall normal) decomposition and Fault-Plane trust-region boundary. (b--c) Real neural network 2D Outcrop Maps overlaying empirical loss contours $L$ with ReLU activation-polytope Hamming flip density $\mathcal{S}$, local fault intensity $\mathcal{F}$, and projected trajectories of \texttt{SGD+Momentum} vs.\ \texttt{OUTCROP-SGD}.}
+    \label{fig:concept_map}
+\end{figure}
+
+% ============================================================================
+\section{The OUTCROP Optimizer}
+\label{sec:algorithm}
+
+\subsection{Frame-Rotated Three-Point Strike--Dip Estimation}
+At step $t \ge 2$, let $s_t = \theta_t - \theta_{t-1}$ and $y_t = g_t - g_{t-1}$ denote the consecutive parameter displacement and gradient difference, projected onto $U_t$ as $\tilde{s}_t = U_t^\top s_t \in \mathbb{R}^2$ and $\tilde{y}_t = U_t^\top y_t \in \mathbb{R}^2$. Modeling the symmetric $2\times 2$ projected curvature tensor $H_{\mathcal{P}} = \begin{psmallmatrix} h_{11} & h_{12} \\ h_{12} & h_{22} \end{psmallmatrix}$ via $h = [h_{11}, h_{12}, h_{22}]^\top \in \mathbb{R}^3$, each secant observation supplies two linear constraints:
+\begin{equation}
+    A_t h = \tilde{y}_t, \qquad
+    A_t = \begin{pmatrix} \tilde{s}_{t,1} & \tilde{s}_{t,2} & 0 \\ 0 & \tilde{s}_{t,1} & \tilde{s}_{t,2} \end{pmatrix}.
+    \label{eq:three_point}
+\end{equation}
+Two non-collinear secant pairs (three trajectory points $\theta_{t-2}, \theta_{t-1}, \theta_t$) uniquely determine $H_{\mathcal{P}}$ without extra forward/backward passes. Because $U_{t-1} \to U_t$ rotates along curved valleys, we compute the exact $2\times 2$ frame transition $Q_t = U_t^\top U_{t-1}$ and subspace overlap $c_{\text{plane}} = \frac{1}{2}\|Q_t\|_F^2 \in [0,1]$. Under $H_{\text{old}} = Q_t^\top H_{\text{new}} Q_t$, $h_{\text{old}} = T(Q_t^\top) h_{\text{new}}$ transforms the prior $3\times 3$ normal equations identically via $G_{\text{rot}} = T(Q_t^\top)^\top G_{t-1} T(Q_t^\top)$ and $b_{\text{rot}} = T(Q_t^\top)^\top b_{t-1}$. We then update scale-invariant EMA normal equations:
+\begin{equation}
+    G_t = \beta_H^{\text{eff}} G_{\text{rot}} + (1 - \beta_H^{\text{eff}})\frac{A_t^\top A_t}{\|\tilde{s}_t\|_2^2 + \epsilon}, \qquad
+    b_t = \beta_H^{\text{eff}} b_{\text{rot}} + (1 - \beta_H^{\text{eff}})\frac{A_t^\top \tilde{y}_t}{\|\tilde{s}_t\|_2^2 + \epsilon},
+    \label{eq:normal_eq}
+\end{equation}
+where $\beta_H^{\text{eff}} = \beta_H c_{\text{plane}}$, and solve $\hat{h}_t = (G_t + \mu_H I_3)^{-1}(b_t + \mu_H [\bar{\lambda}_t, 0, \bar{\lambda}_t]^\top)$ analytically in $O(1)$ time with isotropic Rayleigh shrinkage prior $\bar{\lambda}_t$. Closed-form $2\times 2$ eigendecomposition of $\hat{H}_{\mathcal{P}, t}$ produces $\lambda_{\text{dip}} \ge \lambda_{\text{strike}}$ and lifted unit directions $\hat{d}_t = U_t e_{\text{dip}}$ (Dip) and $\hat{k}_t = U_t e_{\text{strike}}$ (Strike).
+
+\subsection{Confidence-Gated Anisotropic Preconditioning}
+To safeguard stochastic mini-batch training against noisy curvature estimates, we track the EMA secant fit confidence $\bar{R}_t^2 = \text{EMA}\!\left(\operatorname{clip}(1 - \|\hat{H}_{\mathcal{P},t}\tilde{s}_t - \tilde{y}_t\|_2^2 / (\|\tilde{y}_t\|_2^2 + \epsilon), 0, 1)\right)$, local anisotropy ratio $\rho_t = \operatorname{clip}(\sqrt{\lambda_{\text{dip}}/\max(\lambda_{\text{strike}}, \epsilon_{\text{curv}})}, 1, \rho_{\max})$ (setting $\rho_t = \rho_{\max}$ on anticline saddles where $\lambda_{\text{strike}} \le 0 < \lambda_{\text{dip}}$), and strike directional coherence $\text{coh}_t \in [0,1]$ between $p_t^\top \hat{k}_t$ and $m_t^\top \hat{k}_t$. Decomposing the base direction $p_t$ (SGD+Momentum or AdamW update) orthogonally yields:
+\begin{equation}
+    p_t^{\text{SD}} = \alpha_{\text{dip}, t}(p_t^\top \hat{d}_t)\hat{d}_t + \alpha_{\text{strike}, t}(p_t^\top \hat{k}_t)\hat{k}_t + (I_d - U_t U_t^\top)p_t,
+    \label{eq:sd_update}
+\end{equation}
+with $\alpha_{\text{dip},t} = 1 - \bar{R}_t^2(1 - \max(\alpha_{\text{dip}}^{\min}, \rho_t^{-\gamma_d}))$ and $\alpha_{\text{strike},t} = 1 + \bar{R}_t^2 \text{coh}_t(\min(\alpha_{\text{strike}}^{\max}, \rho_t^{\gamma_s}) - 1)$. Under pure mini-batch noise ($\bar{R}_t^2 \to 0$) or isotropic basins ($\rho_t \to 1$), Eq.~\eqref{eq:sd_update} collapses smoothly to the exact base optimizer $p_t$.
+
+\subsection{Dimensionless Fault Index and Fault-Aware Trust Region}
+Before updating moment buffers, OUTCROP evaluates the dimensionless \textbf{Fault Index}:
+\begin{equation}
+    F_t = w_{\text{ang}}\!\left(1 - \cos(g_t, g_{t-1})\right)
+        + w_{\text{norm}}\log\!\left(1 + \max\!\left(0, \frac{\|g_t\|_2}{\bar{n}_{t-1}+\epsilon} - 1\right)\right)
+        + w_{\text{strata}}\log(1 + \psi_t),
+    \label{eq:fault_index}
+\end{equation}
+where $\bar{n}_{t-1}$ is the lagged EMA gradient norm and $\psi_t \ge 0$ captures relative upward loss jumps and optional polytope flip intensity. Letting $F_t^{\text{eff}} = \max(F_t, \bar{F}_t)$, whenever $F_t^{\text{eff}} > \tau_{\text{fault}}$ (after brief warmup), OUTCROP activates four coordinated remediations:
+(i) \emph{Anti-poisoning gradient gating} scaling $g_t$ entering moment accumulators by $\kappa_{\text{gate},t} = \min(\gamma_{\text{fault},t}, r_{\text{tr}}\bar{n}_{t-1}/(\|g_t\|_2+\epsilon))$ where $\gamma_{\text{fault},t} = \max(\gamma_{\min}, (1 + \lambda_{\text{fault}}(F_t^{\text{eff}}-\tau_{\text{fault}}))^{-1})$;
+(ii) \emph{Unconformity reset} ($\alpha_{\text{strike},t}=1$, $\bar{R}_t^2 \leftarrow 0.25 \bar{R}_t^2$, skipping smooth secant accumulation across the discontinuity);
+(iii) \emph{Trust-region radius cap} enforcing $\|\Delta \theta_t\|_2 \le r_{\text{tr}}\bar{\delta}_{t-1}$; and
+(iv) \emph{Acute reversal dip-momentum damping} when $1 - \cos(g_t, g_{t-1}) > 1.2$.
+Algorithm~\ref{alg:outcrop} summarizes the complete procedure.
+
+\begin{algorithm}[t]
+\caption{OUTCROP Subspace Optimizer (\texttt{OUTCROP-SGD} / \texttt{OUTCROP-AdamW})}
+\label{alg:outcrop}
+\begin{algorithmic}[1]
+\REQUIRE Initial parameters $\theta_0$, base engine $\in \{\text{SGD}, \text{AdamW}\}$, learning rate $\eta_t$, fault threshold $\tau_{\text{fault}}$.
+\FOR{$t = 1, 2, \dots, T$}
+    \STATE Compute gradient $g_t = \nabla L(\theta_{t-1}; \mathcal{B}_t)$; skip safely if any entry is non-finite.
+    \STATE Evaluate Fault Index $F_t$ via Eq.~\eqref{eq:fault_index} and $F_t^{\text{eff}} = \max(F_t, \bar{F}_t)$ using lagged $\bar{n}_{t-1}$.
+    \STATE \textbf{if} $F_t^{\text{eff}} > \tau_{\text{fault}}$ \textbf{then} compute $\gamma_{\text{fault},t}, \kappa_{\text{gate},t}$ and gate $g_t^{\text{eff}} \leftarrow \kappa_{\text{gate},t} g_t$ \textbf{else} $g_t^{\text{eff}} \leftarrow g_t$.
+    \STATE Update base moments ($m_t$ for SGD; $m_t, v_t$ for AdamW) with $g_t^{\text{eff}}$ to obtain base step $p_t$.
+    \STATE Construct orthonormal 2D section $U_t = [u_{1,t}, u_{2,t}]$ via Eqs.~\eqref{eq:u1_res}--\eqref{eq:u2_mgs} and overlap $Q_t = U_t^\top U_{t-1}$.
+    \STATE \textbf{if} fault triggered at $t$ or $t-1$ \textbf{then} unconformity reset ($\bar{R}_t^2 \leftarrow 0.25 \bar{R}_t^2$, $\alpha_{\text{strike},t}=1$).
+    \STATE \textbf{else} update frame-rotated $3\times 3$ normal eqs.~\eqref{eq:normal_eq}, extract $(\hat{d}_t, \hat{k}_t, \rho_t, \bar{R}_t^2)$, form $p_t^{\text{SD}}$ via Eq.~\eqref{eq:sd_update}.
+    \STATE Form $\Delta_t = -\eta_t \gamma_{\text{fault},t} p_t^{\text{SD}}$; if fault triggered and $\|\Delta_t\|_2 > r_{\text{tr}}\bar{\delta}_{t-1}$, rescale $\|\Delta_t\|_2 \leftarrow r_{\text{tr}}\bar{\delta}_{t-1}$.
+    \STATE Apply decoupled weight decay (AdamW), update $\theta_t = \theta_{t-1} + \Delta_t$, store $(s_{\text{prev}}, g_{\text{prev}}, U_t)$, update lagged EMAs.
+\ENDFOR
+\end{algorithmic}
+\end{algorithm}
+
+% ============================================================================
+\section{Theoretical Analysis}
+\label{sec:theory}
+
+Full proofs of all lemmas and propositions appear in Appendix~\ref{app:proofs}.
+
+\begin{proposition}[Syncline Condition Number Reduction and Rotational Invariance]
+\label{prop:syncline}
+Consider a $2$D rotated quadratic syncline $L(\theta) = \frac{1}{2}\theta^\top H \theta$ with $H = R(\phi)^\top \operatorname{diag}(\lambda_{\min}, \lambda_{\max}) R(\phi)$, $\phi \in [0,2\pi)$, and condition number $\kappa = \lambda_{\max}/\lambda_{\min} > 1$. Let $\rho = \min(\sqrt{\kappa}, \rho_{\max})$ and $\gamma_d, \gamma_s \in (0,1]$ with $\gamma_d + \gamma_s \le 2$. After two non-collinear initial steps in deterministic \texttt{OUTCROP-SGD} ($\mu_H \to 0$, $\text{coh}_t = 1$):
+\begin{enumerate}
+    \item The frame-rotated 3-point estimator recovers $\hat{H}_{\mathcal{P},t} = U_t^\top H U_t$ exactly with $\bar{R}_t^2 = 1$, $\hat{d}_t = \pm v_{\max}$, and $\hat{k}_t = \pm v_{\min}$.
+    \item The effective preconditioned condition number drops strictly from $\kappa$ to $\kappa_{\text{eff}} = \rho^{-(\gamma_d + \gamma_s)}\kappa$ (achieving $\max(1, \kappa/\rho_{\max}^2)$ for $\gamma_d=\gamma_s=1$), yielding optimal linear contraction $L(\theta_{t+1}) \le \left(\frac{\kappa_{\text{eff}}-1}{\kappa_{\text{eff}}+1}\right)^2 L(\theta_t)$ and widening the maximum stable step size by factor $\rho^{\gamma_d}$.
+    \item At $\phi = \pi/4$, $\operatorname{diag}(H) = \frac{\lambda_{\max}+\lambda_{\min}}{2} I_2$ is isotropic so any static diagonal preconditioner leaves $\kappa_{\text{diag}} = \kappa$ unchanged, whereas OUTCROP achieves $\kappa_{\text{eff}} = \rho^{-(\gamma_d+\gamma_s)}\kappa$ identically for all $\phi \in [0,2\pi)$.
+\end{enumerate}
+\end{proposition}
+
+\begin{proposition}[Fault-Cliff Overshoot Stability Bound]
+\label{prop:fault}
+Consider a smooth quadratic basin perturbed by a localized logistic fault cliff $L(z) = \frac{1}{2}\mu z^2 + H_c \sigma(k(z-z_0))$ ($\mu, H_c, k, z_0 > 0$). Suppose an iterate with smooth pre-cliff gradient EMA $\bar{n}_{t-1} \le G_{\text{basin}}$ and step-norm EMA $\bar{\delta}_{t-1} = \eta \bar{n}_{t-1}$ lands on the cliff face $z_t = z_0$. Then:
+\begin{enumerate}
+    \item Unguarded GD overshoots past any fixed safety radius $-R$ whenever $\eta > \frac{z_0 + R}{\mu z_0 + \frac{1}{4}k H_c} = O(1/(k H_c)) \to 0$ as $k \to \infty$.
+    \item Whenever $k > k_{\text{crit}} := \frac{4 G_{\text{basin}}}{H_c}\exp(\tau_{\text{fault}}/w_{\text{norm}})$, the Fault Index strictly triggers ($F_t > \tau_{\text{fault}}$).
+    \item For all $k > k_{\text{crit}}$, OUTCROP's trust-region displacement satisfies $|\Delta z_t^{\text{OUTCROP}}| \le r_{\text{tr}}\eta G_{\text{basin}}$, keeping $z_{t+1} \in [z_0 - r_{\text{tr}}\eta G_{\text{basin}}, z_0]$ independently of cliff steepness $k$ and widening the safe step-size horizon to $\eta \le \min(2/\mu, (z_0+R)/(r_{\text{tr}} G_{\text{basin}}))$.
+\end{enumerate}
+\end{proposition}
+
+\paragraph{Complexity Analysis.}
+Table~\ref{tab:complexity} compares memory and compute scaling for $d$ parameters and subspace rank $r=2$. OUTCROP stores exactly four auxiliary parameter-sized tensors (\texttt{g\_prev}, \texttt{s\_prev}, \texttt{u1\_state}, \texttt{u2\_state}, i.e.\ $2r\cdot d = 4d$ floats, $\approx 179$~MB FP32 on PreAct-ResNet-18, or $1.45\%$ of an RTX~3060's $12$~GB VRAM) plus $15$ scalar floats, executes $O(1)$ $3\times 3$/$2\times 2$ scalar linear algebra, and performs zero extra forward/backward passes on normal steps (vs.\ SAM's unconditional $2\times$ pass cost).
+
+\begin{table}[t]
+% THEORY_TABLE
+\centering
+\caption{Theoretical Memory and Compute Complexity ($d$ trainable parameters, subspace rank $r=2$, fault trigger rate $p_{\text{trig}} \ll 1$).}
+\label{tab:complexity}
+\small
+\begin{tabular}{lcccc}
+\toprule
+Optimizer & Optimizer State & Subspace Solve & Extra Vector Ops & Fwd/Bwd Passes / Step \\
+\midrule
+SGD+Momentum & $1d$ & --- & $O(d)$ & $1.0$ \\
+AdamW & $2d$ & --- & $O(d)$ & $1.0$ \\
+SAM-SGD & $2d$ & --- & $O(d)$ & $2.0$ (always) \\
+\textbf{OUTCROP-SGD} & $5d$ ($+2rd$) & $O(1)$ ($3\times 3$ / $2\times 2$) & $\approx 14d$ FLOPs & $1.0$ (or $1+p_{\text{trig}}$ w/ probe) \\
+\textbf{OUTCROP-AdamW} & $6d$ ($+2rd$) & $O(1)$ ($3\times 3$ / $2\times 2$) & $\approx 14d$ FLOPs & $1.0$ (or $1+p_{\text{trig}}$ w/ probe) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ============================================================================
+\section{Experiments}
+\label{sec:experiments}
+
+We evaluate OUTCROP across three progressively challenging tiers: (1) 5-seed synthetic geological terrains with logarithmic learning-rate stability sweeps, (2) CIFAR-10 vision benchmarks (PreAct-ResNet-18 \citep{he2016identity} and a 10-layer Deep Narrow ReLU-MLP), (3) a 4-layer Causal Transformer \citep{vaswani2017attention} under standard and high-LR loss-spike stress, plus high-resolution 2D Outcrop landscape scans and controlled component ablations.
+
+\subsection{Tier 1: Synthetic Geological Landscape Benchmarks}
+We construct four canonical 2D terrains: (i) \emph{Syncline Valley} ($35^\circ$-rotated curved trough, $\kappa=120$), (ii) \emph{Anticline Saddle Ridge} ($25^\circ$-rotated double-well saddle), (iii) \emph{Fault-Plane Logistic Cliff} ($30^\circ$-rotated terrace with $k=12$ fault scarp), and (iv) \emph{Composite Multi-Strata Unconformity} ($40^\circ$-rotated curved valley crossed by dual fault scarps and periodic strata ripples). Each optimizer is evaluated over 5 seeds and 13 log-spaced learning rates $\eta \in [10^{-3}, 10^0]$ for 250 steps.
+
+Table~\ref{tab:synthetic} and Figure~\ref{fig:synthetic} summarize the verified 5-seed results. \texttt{OUTCROP-SGD} achieves the fastest overall convergence across all seven optimizers (\vnum{synthetic.aggregate_summary.OUTCROP-SGD.mean_steps_to_target}{19.0} mean steps to target vs.\ \vnum{synthetic.aggregate_summary.SGD+Momentum.mean_steps_to_target}{37.0} for \texttt{SGD+Momentum}, \vnum{synthetic.aggregate_summary.SAM-SGD.mean_steps_to_target}{81.2} for \texttt{SAM-SGD}, and \vnum{synthetic.aggregate_summary.SGD.mean_steps_to_target}{85.8} for plain \texttt{SGD}). On the $35^\circ$-rotated curved Syncline Valley ($\kappa=120$), \texttt{OUTCROP-SGD} converges in \vnum{synthetic.best_lr_summary.syncline_valley.OUTCROP-SGD.steps_to_target_mean}{22.0} steps ($2.83\times$ faster than \texttt{SGD+Momentum}'s \vnum{synthetic.best_lr_summary.syncline_valley.SGD+Momentum.steps_to_target_mean}{62.2} steps and $2.87\times$ faster than \texttt{AdamW}'s \vnum{synthetic.best_lr_summary.syncline_valley.AdamW.steps_to_target_mean}{63.2} steps), while \texttt{OUTCROP-AdamW} accelerates over diagonal \texttt{AdamW} on every single terrain (\vnum{synthetic.aggregate_summary.OUTCROP-AdamW.mean_steps_to_target}{25.8} vs.\ \vnum{synthetic.aggregate_summary.AdamW.mean_steps_to_target}{35.5} mean steps) while maintaining \vnum{synthetic.aggregate_summary.OUTCROP-AdamW.mean_stable_lr_fraction*100}{100.0}\% stability across all 52 landscape--LR combinations. Plain \texttt{SGD} and \texttt{RMSProp} frequently stall on the upper unconformity shelf (\vnum{synthetic.best_lr_summary.composite_unconformity.SGD.final_loss_mean}{0.1691} and \vnum{synthetic.best_lr_summary.composite_unconformity.RMSProp.final_loss_mean}{0.1695}), whereas both OUTCROP variants reliably reach the global footwall basin (\vnum{synthetic.best_lr_summary.composite_unconformity.OUTCROP-SGD.final_loss_mean}{0.0738}).
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Tier 1 Synthetic Geological Benchmarks (5 Seeds, 13 Log-Spaced LRs $\in [10^{-3}, 10^0]$, 250 Steps).} Lower steps-to-target and final loss are better; higher Stable LR\% is better. All metrics verified against \texttt{results/synthetic\_results.json}.}
+\label{tab:synthetic}
+\small
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{lcccccc}
+\toprule
+Optimizer & Syncline Steps & Anticline Steps & Fault Steps & Composite Steps & Mean Steps & Stable LR (\%) \\
+\midrule
+SGD & \vnum{synthetic.best_lr_summary.syncline_valley.SGD.steps_to_target_mean}{219.2} & \vnum{synthetic.best_lr_summary.anticline_ridge.SGD.steps_to_target_mean}{29.4} & \vnum{synthetic.best_lr_summary.fault_cliff.SGD.steps_to_target_mean}{3.8} & \vnum{synthetic.best_lr_summary.composite_unconformity.SGD.steps_to_target_mean}{90.8} & \vnum{synthetic.aggregate_summary.SGD.mean_steps_to_target}{85.8} & \vnum{synthetic.aggregate_summary.SGD.mean_stable_lr_fraction*100}{59.6} \\
+SGD+Momentum & \vnum{synthetic.best_lr_summary.syncline_valley.SGD+Momentum.steps_to_target_mean}{62.2} & \vnum{synthetic.best_lr_summary.anticline_ridge.SGD+Momentum.steps_to_target_mean}{28.6} & \vnum{synthetic.best_lr_summary.fault_cliff.SGD+Momentum.steps_to_target_mean}{20.4} & \vnum{synthetic.best_lr_summary.composite_unconformity.SGD+Momentum.steps_to_target_mean}{36.6} & \vnum{synthetic.aggregate_summary.SGD+Momentum.mean_steps_to_target}{37.0} & \vnum{synthetic.aggregate_summary.SGD+Momentum.mean_stable_lr_fraction*100}{63.5} \\
+AdamW & \vnum{synthetic.best_lr_summary.syncline_valley.AdamW.steps_to_target_mean}{63.2} & \vnum{synthetic.best_lr_summary.anticline_ridge.AdamW.steps_to_target_mean}{30.4} & \vnum{synthetic.best_lr_summary.fault_cliff.AdamW.steps_to_target_mean}{13.4} & \vnum{synthetic.best_lr_summary.composite_unconformity.AdamW.steps_to_target_mean}{35.0} & \vnum{synthetic.aggregate_summary.AdamW.mean_steps_to_target}{35.5} & \vnum{synthetic.aggregate_summary.AdamW.mean_stable_lr_fraction*100}{100.0} \\
+RMSProp & \vnum{synthetic.best_lr_summary.syncline_valley.RMSProp.steps_to_target_mean}{165.0} & \vnum{synthetic.best_lr_summary.anticline_ridge.RMSProp.steps_to_target_mean}{30.8} & \vnum{synthetic.best_lr_summary.fault_cliff.RMSProp.steps_to_target_mean}{2.2} & \vnum{synthetic.best_lr_summary.composite_unconformity.RMSProp.steps_to_target_mean}{125.4} & \vnum{synthetic.aggregate_summary.RMSProp.mean_steps_to_target}{80.8} & \vnum{synthetic.aggregate_summary.RMSProp.mean_stable_lr_fraction*100}{94.2} \\
+SAM-SGD & \vnum{synthetic.best_lr_summary.syncline_valley.SAM-SGD.steps_to_target_mean}{108.2} & \vnum{synthetic.best_lr_summary.anticline_ridge.SAM-SGD.steps_to_target_mean}{107.2} & \vnum{synthetic.best_lr_summary.fault_cliff.SAM-SGD.steps_to_target_mean}{73.4} & \vnum{synthetic.best_lr_summary.composite_unconformity.SAM-SGD.steps_to_target_mean}{35.8} & \vnum{synthetic.aggregate_summary.SAM-SGD.mean_steps_to_target}{81.2} & \vnum{synthetic.aggregate_summary.SAM-SGD.mean_stable_lr_fraction*100}{63.5} \\
+\midrule
+\textbf{OUTCROP-SGD} & \textbf{\vnum{synthetic.best_lr_summary.syncline_valley.OUTCROP-SGD.steps_to_target_mean}{22.0}} & \textbf{\vnum{synthetic.best_lr_summary.anticline_ridge.OUTCROP-SGD.steps_to_target_mean}{19.0}} & \vnum{synthetic.best_lr_summary.fault_cliff.OUTCROP-SGD.steps_to_target_mean}{15.4} & \textbf{\vnum{synthetic.best_lr_summary.composite_unconformity.OUTCROP-SGD.steps_to_target_mean}{19.6}} & \textbf{\vnum{synthetic.aggregate_summary.OUTCROP-SGD.mean_steps_to_target}{19.0}} & \vnum{synthetic.aggregate_summary.OUTCROP-SGD.mean_stable_lr_fraction*100}{61.5} \\
+\textbf{OUTCROP-AdamW} & \vnum{synthetic.best_lr_summary.syncline_valley.OUTCROP-AdamW.steps_to_target_mean}{42.6} & \vnum{synthetic.best_lr_summary.anticline_ridge.OUTCROP-AdamW.steps_to_target_mean}{26.0} & \vnum{synthetic.best_lr_summary.fault_cliff.OUTCROP-AdamW.steps_to_target_mean}{9.0} & \vnum{synthetic.best_lr_summary.composite_unconformity.OUTCROP-AdamW.steps_to_target_mean}{25.6} & \vnum{synthetic.aggregate_summary.OUTCROP-AdamW.mean_steps_to_target}{25.8} & \textbf{\vnum{synthetic.aggregate_summary.OUTCROP-AdamW.mean_stable_lr_fraction*100}{100.0}} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{../figures/fig2_synthetic_landscapes.pdf}
+    \caption{\textbf{Tier 1 Synthetic Geological Benchmarks.} (a--d) Representative optimizer trajectories across the four canonical geological landscapes. (e) Learning-rate stability phase diagram across 13 log-spaced LRs $\in [10^{-3}, 10^0]$. (f--g) Log-scale loss convergence on the rotated Syncline Valley ($\kappa=120$) and Fault-Plane Logistic Cliff.}
+    \label{fig:synthetic}
+\end{figure}
+
+\subsection{Tier 2: CIFAR-10 Vision Benchmarks (RTX 3060 12GB)}
+{{PENDING_3060_RESULT}}
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Tier 2 Vision Benchmarks on CIFAR-10 (Multi-Seed Mean $\pm$ Std, RTX 3060 12GB AMP).}}
+\label{tab:vision}
+\small
+\begin{tabular}{llcccc}
+\toprule
+Model & Optimizer & Best Test Acc (\%) & Final Test Loss & Sec / Epoch & Peak VRAM (MB) \\
+\midrule
+\multirow{5}{*}{PreAct-ResNet-18}
+ & SGD+Momentum & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} \\
+ & SAM-SGD & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} \\
+ & AdamW & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} \\
+ & \textbf{OUTCROP-SGD} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} \\
+ & \textbf{OUTCROP-AdamW} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} \\
+\midrule
+\multirow{5}{*}{Deep ReLU-MLP}
+ & SGD+Momentum & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} \\
+ & SAM-SGD & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} \\
+ & AdamW & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} \\
+ & \textbf{OUTCROP-SGD} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} \\
+ & \textbf{OUTCROP-AdamW} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Tier 3: 4-Layer Causal Transformer Sequence Benchmark}
+{{PENDING_3060_RESULT}}
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Tier 3 4-Layer Causal Transformer LM (Multi-Seed Mean $\pm$ Std, Standard vs.\ High-LR Spike Stress).}}
+\label{tab:sequence}
+\small
+\begin{tabular}{lccccc}
+\toprule
+Configuration & Best Val Loss & Best Val PPL & Loss Spikes & Sec / Epoch & Peak VRAM (MB) \\
+\midrule
+AdamW ($\eta=3\times 10^{-4}$) & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} \\
+\textbf{OUTCROP-AdamW} ($\eta=3\times 10^{-4}$) & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} \\
+AdamW High-LR ($\eta=1.5\times 10^{-3}$) & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} \\
+\textbf{OUTCROP-AdamW High-LR} ($\eta=1.5\times 10^{-3}$) & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{../figures/fig3_nn_benchmarks.pdf}
+    \caption{\textbf{Multi-Seed Neural Network Benchmarks ($\pm 1\sigma$ Shaded Bands).} (a) CIFAR-10 PreAct-ResNet-18 test accuracy. (b) CIFAR-10 Deep Narrow ReLU-MLP test accuracy. (c) 4-Layer Causal Transformer validation loss under standard and high-LR loss-spike stress regimes.}
+    \label{fig:nn_benchmarks}
+\end{figure}
+
+\subsection{Controlled Ablations and Overhead Pareto Analysis}
+{{PENDING_3060_RESULT}}
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Controlled Component Ablations and Wall-Clock Overhead Pareto (Deep ReLU-MLP, Multi-Seed Mean $\pm$ Std).}}
+\label{tab:ablations}
+\small
+\begin{tabular}{lcccc}
+\toprule
+Variant & Best Test Acc (\%) & Final Test Acc (\%) & Sec / Epoch & Rel.\ Overhead \\
+\midrule
+\textbf{OUTCROP (Full)} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} \\
+w/o Strike--Dip & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} \\
+w/o Fault Guard & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} \\
+Random Subspace & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} \\
+Every-Step Probe & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} \\
+\midrule
+SGD+Momentum & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} \\
+AdamW & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} \\
+SAM-SGD & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} & {{PENDING_3060_RESULT}} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{../figures/fig4_ablations_and_pareto.pdf}
+    \caption{\textbf{Component Ablations and Overhead Pareto Frontier.} (a) Mean $\pm 1\sigma$ best test accuracy isolating Strike--Dip preconditioning, Fault Guard, trajectory vs.\ random subspace, and event-triggered vs.\ every-step probing. (b) Accuracy vs.\ relative wall-clock overhead per epoch.}
+    \label{fig:ablations}
+\end{figure}
+
+% ============================================================================
+\section{Limitations and Broader Impact}
+\label{sec:limitations}
+
+OUTCROP introduces three explicit trade-offs that warrant transparent discussion:
+(1) \textbf{Rank-2 Subspace Expressivity:} Restricting curvature inversion to a dynamic 2D plane $U_t$ achieves $O(1)$ linear-algebra cost but cannot capture simultaneous high-rank multi-valley interactions beyond the active trajectory plane.
+(2) \textbf{Auxiliary Memory Footprint:} Maintaining four auxiliary parameter-sized buffers ($2r\cdot d = 4d$ floats for $r=2$) increases optimizer memory relative to plain SGD+Momentum ($1d$) and AdamW ($2d$); for billion-parameter foundation models, parameter-sharded or block-layerwise low-rank compression would be necessary.
+(3) \textbf{Stochastic Noise Regime Sensitivity:} Although confidence gating $\bar{R}_t^2$ automatically suppresses noisy anisotropy, empirical regimes with high mini-batch variance may shrink $\bar{R}_t^2 \to 0$, yielding behavior close to the base optimizer. {{PENDING_3060_RESULT}}
+
+% ============================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+We introduced \textbf{OUTCROP}, translating geological-map analysis—outcrop stratigraphy, Three-Point geometric inversion, Strike--Dip decomposition, and Fault/Unconformity remediation—into both a dual-field loss-landscape diagnostic and a tractable rank-2 subspace optimizer. {{PENDING_3060_RESULT}}
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+% ============================================================================
+\appendix
+\section{Complete Theoretical Proofs}
+\label{app:proofs}
+
+\begin{lemma}[Exact Orthonormality and Orthogonal Decomposition]
+\label{lem:orth}
+Whenever $\|m_t\|_2 > \epsilon$ and $\|\tilde{w}_t\|_2 > \epsilon_{\text{orth}}$, the columns of $U_t = [u_{1,t}, u_{2,t}]$ constructed by Eqs.~\eqref{eq:u1_res}--\eqref{eq:u2_mgs} satisfy $\|u_{1,t}\|_2 = \|u_{2,t}\|_2 = 1$ and $u_{1,t}^\top u_{2,t} = 0$. Consequently, $P_{U_t} = U_t U_t^\top$ and $P_{\perp,t} = I_d - U_t U_t^\top$ form an orthogonal decomposition of $\mathbb{R}^d$.
+\end{lemma}
+\begin{proof}
+Directly from Eq.~\eqref{eq:u2_mgs}, $\tilde{w}_t^\top u_{1,t} = w_t^\top u_{1,t} - (w_t^\top u_{1,t})\|u_{1,t}\|_2^2 = 0$. Dividing by $\|\tilde{w}_t\|_2$ ensures unit norm while preserving orthogonality, hence $U_t^\top U_t = I_2$, $P_{U_t}^2 = P_{U_t}$, $P_{\perp,t}^2 = P_{\perp,t}$, and $P_{U_t} P_{\perp,t} = 0$.
+\end{proof}
+
+\begin{lemma}[Exact Quadratic Preservation and Telescoping Variance Reduction]
+\label{lem:noise}
+On any quadratic $L(\theta) = \frac{1}{2}\theta^\top H\theta + b^\top\theta$ with additive i.i.d.\ zero-mean gradient noise $\xi_k$ ($\mathbb{E}[\|\xi_k\|_2^2] = \sigma^2$), applying an identical EMA with factor $\beta_c \in [0,1)$ to consecutive displacements $s_k$ and gradient differences $y_k = g_k - g_{k-1}$ satisfies $\bar{y}_t = H\bar{s}_t + \tilde{\xi}_t$ with asymptotic noise variance $\lim_{t\to\infty}\mathbb{E}[\|\tilde{\xi}_t\|_2^2] = \frac{2(1-\beta_c)^2}{1+\beta_c}\sigma^2$.
+\end{lemma}
+\begin{proof}
+By linearity, $y_k - H s_k = \xi_k - \xi_{k-1}$, so $\tilde{\xi}_t = (1-\beta_c)\sum_{k=1}^t \beta_c^{t-k}(\xi_k - \xi_{k-1})$. Re-indexing the telescoping difference yields $\tilde{\xi}_t = (1-\beta_c)\xi_t - (1-\beta_c)^2\sum_{j=1}^{t-1}\beta_c^{j-1}\xi_{t-j} - (1-\beta_c)\beta_c^{t-1}\xi_0$. By independence of $\{\xi_k\}$, summing squared coefficients as $t \to \infty$ gives $\sigma^2[(1-\beta_c)^2 + (1-\beta_c)^4/(1-\beta_c^2)] = \frac{2(1-\beta_c)^2}{1+\beta_c}\sigma^2$.
+\end{proof}
+
+\begin{proof}[Proof of Proposition~\ref{prop:syncline}]
+\emph{Part 1.} In $\mathbb{R}^2$, Lemma~\ref{lem:orth} ensures $U_t \in \mathbb{R}^{2\times 2}$ is orthogonal ($U_t U_t^\top = I_2$), so $Q_t = U_t^\top U_{t-1}$ is orthogonal and $c_{\text{plane}} = \frac{1}{2}\|Q_t\|_F^2 = 1$. On $L(\theta)=\frac{1}{2}\theta^\top H\theta$, every secant satisfies $y_k = H s_k$, hence $\tilde{y}_k = U_t^\top H U_t \tilde{s}_k = H_{\mathcal{P},t}\tilde{s}_k$. Because $G_{\text{rot}} = T(Q_t^\top)^\top G_{t-1} T(Q_t^\top)$ and $b_{\text{rot}} = T(Q_t^\top)^\top b_{t-1}$ map the prior quadratic objective identically into basis $U_t$, the stacked system over two non-collinear secants $(\tilde{s}_{t-1}, \tilde{s}_t)$ has full column rank $3$: if a symmetric $2\times 2$ matrix $V$ satisfies $V\tilde{s}_{t-1} = V\tilde{s}_t = 0$ for linearly independent vectors spanning $\mathbb{R}^2$, then $V=0$. Thus as $\mu_H \to 0$, $\hat{H}_{\mathcal{P},t} = U_t^\top H U_t$ exactly, giving $R_t^2 = 1$, eigenvalues $(\lambda_{\max}, \lambda_{\min})$, and lifted eigenvectors $\hat{d}_t = \pm v_{\max}$, $\hat{k}_t = \pm v_{\min}$.
+
+\emph{Part 2.} Because $H = \lambda_{\max} v_{\max} v_{\max}^\top + \lambda_{\min} v_{\min} v_{\min}^\top$ and $M_t = \alpha_{\text{dip}} v_{\max} v_{\max}^\top + \alpha_{\text{strike}} v_{\min} v_{\min}^\top$ share eigenbasis $\{v_{\max}, v_{\min}\}$, they commute with eigenvalues $\lambda_{\text{eff,max}} = \rho^{-\gamma_d}\lambda_{\max}$ and $\lambda_{\text{eff,min}} = \rho^{\gamma_s}\lambda_{\min}$. Since $\rho \le \sqrt{\kappa}$ and $\gamma_d+\gamma_s \le 2$, $\lambda_{\text{eff,max}} \ge \lambda_{\text{eff,min}} > 0$ and $\kappa_{\text{eff}} = \lambda_{\text{eff,max}}/\lambda_{\text{eff,min}} = \rho^{-(\gamma_d+\gamma_s)}\kappa$. Stability of $\theta_{t+1} = (I_2 - \eta M_t H)\theta_t$ holds iff $\eta < 2/\lambda_{\text{eff,max}} = \rho^{\gamma_d}\eta_{\max}^{\text{GD}}$, and minimizing $\max_i |1 - \eta \lambda_{\text{eff},i}|$ at $\eta^* = 2/(\lambda_{\text{eff,max}} + \lambda_{\text{eff,min}})$ yields $L(\theta_{t+1}) \le \left(\frac{\kappa_{\text{eff}}-1}{\kappa_{\text{eff}}+1}\right)^2 L(\theta_t)$.
+
+\emph{Part 3.} At $\phi = \pi/4$, $R(\pi/4) = \frac{1}{\sqrt{2}}\begin{psmallmatrix}1 & -1\\ 1 & 1\end{psmallmatrix}$ gives $H = \frac{1}{2}\begin{psmallmatrix}\lambda_{\max}+\lambda_{\min} & \lambda_{\max}-\lambda_{\min}\\ \lambda_{\max}-\lambda_{\min} & \lambda_{\max}+\lambda_{\min}\end{psmallmatrix}$, whose diagonal entries are identical; hence any diagonal scaling $D = c I_2$ leaves $\kappa(D^{-1}H) = \kappa$. Parts 1--2 hold identically for every $\phi \in [0,2\pi)$ by orthogonal invariance of $U_t$.
+\end{proof}
+
+\begin{proof}[Proof of Proposition~\ref{prop:fault}]
+\emph{Part 1.} Differentiating $L(z)$ yields $g(z) = \mu z + k H_c \sigma(k(z-z_0))(1-\sigma(k(z-z_0)))$, so at $z_t = z_0$, $g(z_0) = \mu z_0 + \frac{1}{4}k H_c > 0$. Unguarded GD steps to $z_0 - \eta g(z_0)$, which falls below $-R$ whenever $\eta > \frac{z_0+R}{\mu z_0 + \frac{1}{4}k H_c} = O(1/(k H_c))$.
+
+\emph{Part 2.} Since $g(z_0) > \frac{1}{4}k H_c$ and $\bar{n}_{t-1} \le G_{\text{basin}}$, $1 + \zeta_t = |g(z_0)|/(\bar{n}_{t-1}+\epsilon) > k H_c / (4 G_{\text{basin}})$. Because $\phi_t, \psi_t \ge 0$, Eq.~\eqref{eq:fault_index} yields $F_t \ge w_{\text{norm}}\log(1+\zeta_t) > w_{\text{norm}}\log(k H_c / (4 G_{\text{basin}})) > \tau_{\text{fault}}$ whenever $k > k_{\text{crit}}$.
+
+\emph{Part 3.} Because $F_t^{\text{eff}} \ge F_t > \tau_{\text{fault}}$, OUTCROP's Fault-Aware Trust Region triggers deterministically and enforces $|\Delta z_t^{\text{OUTCROP}}| \le r_{\text{tr}}\bar{\delta}_{t-1} = r_{\text{tr}}\eta \bar{n}_{t-1} \le r_{\text{tr}}\eta G_{\text{basin}}$. Therefore $z_{t+1}^{\text{OUTCROP}} = z_0 - |\Delta z_t^{\text{OUTCROP}}| \ge z_0 - r_{\text{tr}}\eta G_{\text{basin}} \ge -R$ for every $k > k_{\text{crit}}$ whenever $\eta \le \min(2/\mu, (z_0+R)/(r_{\text{tr}} G_{\text{basin}}))$, independent of $k$ and $H_c$.
+\end{proof}
+
+\end{document}
