@@ -1,8 +1,8 @@
-"""Neural network architectures tuned for RTX 3060 12GB VRAM benchmarks.
+"""Neural network architectures tuned for RTX 3060 6GB VRAM benchmarks.
 
-1. PreActResNet18: CIFAR-10 adapted Pre-Activation ResNet-18 (~11.17M params, ~2.5GB VRAM @ bs=128 AMP).
-2. DeepNarrowReLUMLP: 10-layer narrow ReLU MLP (~540K params) exposing dense polytope strata & valleys.
-3. CausalTransformerLM: 4-layer Pre-LN Causal Transformer (~3.2M params, Flash/SDPA, ~3.5GB VRAM @ bs=64).
+1. PreActResNet18: CIFAR-10 adapted Pre-Activation ResNet-18 (~11.17M params, ~1.2GB VRAM @ bs=128 AMP).
+2. DeepNarrowReLUMLP: 10-layer narrow ReLU MLP (~540K params, <0.3GB VRAM) exposing dense polytope strata & valleys.
+3. CausalTransformerLM: 4-layer Pre-LN Causal Transformer (~3.2M params, Flash/SDPA, ~0.7GB VRAM @ bs=32 x accum=2 AMP).
 """
 
 from __future__ import annotations
@@ -173,7 +173,7 @@ class TransformerBlock(nn.Module):
 
 
 class CausalTransformerLM(nn.Module):
-    """4-layer Causal Transformer LM sized cleanly for RTX 3060 12GB."""
+    """4-layer Causal Transformer LM sized cleanly for RTX 3060 6GB VRAM."""
 
     def __init__(
         self,

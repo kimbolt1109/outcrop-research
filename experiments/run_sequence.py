@@ -8,6 +8,7 @@ Induction-Head / Associative-Recall fallback.
 from __future__ import annotations
 
 import argparse
+import gc
 import math
 import sys
 import time
@@ -164,6 +165,7 @@ def train_sequence_run(
     vocab_size: int,
     epochs: int,
     batch_size: int,
+    grad_accum: int,
     seq_len: int,
     num_workers: int,
     device: torch.device,
@@ -171,6 +173,7 @@ def train_sequence_run(
     smoke_test: bool,
 ) -> Dict[str, Any]:
     set_seed(seed)
+    grad_accum = max(1, int(grad_accum))
     split = int(0.9 * len(tokens))
     tr_ds = ChunkedTokenDataset(tokens[:split], seq_len=seq_len)
     va_ds = ChunkedTokenDataset(tokens[split:], seq_len=seq_len)
@@ -189,7 +192,8 @@ def train_sequence_run(
     n_params = count_parameters(model)
     opt, opt_cfg = build_seq_optimizer(cfg_name, model)
 
-    total_steps = max(1, epochs * len(tr_loader))
+    steps_per_epoch = max(1, math.ceil(len(tr_loader) / float(grad_accum)))
+    total_steps = max(1, epochs * steps_per_epoch)
     warmup_steps = max(1, int(0.05 * total_steps))
 
     def _lr_lambda(step: int) -> float:
@@ -219,50 +223,64 @@ def train_sequence_run(
         tr_loss_sum = 0.0
         n_batches = 0
         ep_spikes = 0
+        accum_loss = 0.0
+        micro_count = 0
+        opt.zero_grad(set_to_none=True)
 
         for b_idx, (x, y) in enumerate(tr_loader):
             if b_idx >= max_batches:
                 break
-            global_step += 1
             x = x.to(device, non_blocking=True)
             y = y.to(device, non_blocking=True)
 
-            opt.zero_grad(set_to_none=True)
             with amp_ctx_fn():
                 logits = model(x)
-                loss = criterion(logits.reshape(-1, logits.size(-1)), y.reshape(-1))
-            loss_val = float(loss.detach().item())
+                raw_loss = criterion(logits.reshape(-1, logits.size(-1)), y.reshape(-1))
+                loss = raw_loss / float(grad_accum)
+            loss_val = float(raw_loss.detach().item())
+            accum_loss += loss_val
+            micro_count += 1
+            tr_loss_sum += loss_val
+            n_batches += 1
 
             if scaler is not None:
                 scaler.scale(loss).backward()
-                scaler.unscale_(opt)
-                torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
-                if isinstance(opt, OUTCROPOptimizer):
-                    opt.step(loss=loss_val)
-                else:
-                    opt.step()
-                scaler.update()
             else:
                 loss.backward()
-                torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
-                if isinstance(opt, OUTCROPOptimizer):
-                    opt.step(loss=loss_val)
+
+            is_last_batch = (b_idx + 1) >= max_batches or (b_idx + 1) == len(tr_loader)
+            if micro_count >= grad_accum or is_last_batch:
+                global_step += 1
+                step_loss = accum_loss / float(max(1, micro_count))
+                if scaler is not None:
+                    scaler.unscale_(opt)
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+                    if isinstance(opt, OUTCROPOptimizer):
+                        opt.step(loss=step_loss)
+                    else:
+                        opt.step()
+                    scaler.update()
                 else:
-                    opt.step()
-            scheduler.step()
+                    torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+                    if isinstance(opt, OUTCROPOptimizer):
+                        opt.step(loss=step_loss)
+                    else:
+                        opt.step()
+                opt.zero_grad(set_to_none=True)
+                scheduler.step()
 
-            if ema_loss is None:
-                ema_loss = loss_val
-            else:
-                if math.isfinite(loss_val) and loss_val > ema_loss * 1.25 + 0.1:
-                    ep_spikes += 1
-                    spike_steps.append(global_step)
-                ema_loss = 0.95 * ema_loss + 0.05 * (loss_val if math.isfinite(loss_val) else ema_loss)
+                if ema_loss is None:
+                    ema_loss = step_loss
+                else:
+                    if math.isfinite(step_loss) and step_loss > ema_loss * 1.25 + 0.1:
+                        ep_spikes += 1
+                        spike_steps.append(global_step)
+                    ema_loss = 0.95 * ema_loss + 0.05 * (step_loss if math.isfinite(step_loss) else ema_loss)
 
-            if len(step_losses) < 2000:
-                step_losses.append(loss_val)
-            tr_loss_sum += loss_val
-            n_batches += 1
+                if len(step_losses) < 2000:
+                    step_losses.append(step_loss)
+                accum_loss = 0.0
+                micro_count = 0
 
         if device.type == "cuda":
             torch.cuda.synchronize(device)
@@ -291,10 +309,13 @@ def train_sequence_run(
             if k not in ("fault_index_history", "ema_fault_index_history", "strike_dip_ratio_history")
         }
 
-    return {
+    out_record = {
         "config": cfg_name,
         "seed": seed,
         "epochs": epochs,
+        "batch_size": batch_size,
+        "grad_accum": grad_accum,
+        "effective_batch_size": batch_size * grad_accum,
         "num_params": n_params,
         "precision": precision,
         "optimizer_config": opt_cfg,
@@ -312,14 +333,20 @@ def train_sequence_run(
         "history": history,
         "step_losses": step_losses,
     }
+    del model, opt, scheduler
+    gc.collect()
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+    return out_record
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Tier 3 Causal Transformer Sequence Benchmark.")
+    parser = argparse.ArgumentParser(description="Tier 3 Causal Transformer Sequence Benchmark (RTX 3060 6GB safe).")
     parser.add_argument("--configs", nargs="+", default=DEFAULT_CONFIGS, choices=DEFAULT_CONFIGS)
     parser.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
     parser.add_argument("--epochs", type=int, default=15)
-    parser.add_argument("--batch-size", type=int, default=64)
+    parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--grad-accum", type=int, default=2, help="Micro-batch accumulation steps (32x2 = effective bs 64).")
     parser.add_argument("--seq-len", type=int, default=256)
     parser.add_argument("--dataset", choices=["auto", "tinyshakespeare", "induction"], default="auto")
     parser.add_argument("--data-dir", type=Path, default=ROOT / "data" / "tinyshakespeare")
@@ -338,6 +365,7 @@ def main() -> None:
     epochs = 1 if args.smoke_test else int(args.epochs)
     seq_len = 32 if args.smoke_test else int(args.seq_len)
     batch_size = 4 if args.smoke_test else int(args.batch_size)
+    grad_accum = 1 if args.smoke_test else int(args.grad_accum)
     use_amp = (not args.no_amp) and (device.type == "cuda")
 
     tokens, vocab_size, corpus_name = load_sequence_corpus(
@@ -362,6 +390,7 @@ def main() -> None:
                     vocab_size=vocab_size,
                     epochs=epochs,
                     batch_size=batch_size,
+                    grad_accum=grad_accum,
                     seq_len=seq_len,
                     num_workers=0 if args.smoke_test else args.num_workers,
                     device=device,

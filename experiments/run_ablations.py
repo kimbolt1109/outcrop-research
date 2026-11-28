@@ -17,6 +17,7 @@ Ablations, and Outcrop Maps for programmatic LaTeX verification (`verify_paper_n
 from __future__ import annotations
 
 import argparse
+import gc
 import sys
 import time
 from pathlib import Path
@@ -230,7 +231,7 @@ def run_ablation_seed(
             if k not in ("fault_index_history", "ema_fault_index_history", "strike_dip_ratio_history")
         }
 
-    return {
+    out_record = {
         "variant": variant,
         "seed": seed,
         "epochs": epochs,
@@ -242,6 +243,11 @@ def run_ablation_seed(
         "peak_vram_mb": get_peak_vram_mb(device),
         "telemetry": tel,
     }
+    del model, opt, scheduler
+    gc.collect()
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+    return out_record
 
 
 def consolidate_master_summary(results_dir: Path) -> Dict[str, Any]:

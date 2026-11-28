@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import gc
 import sys
 import time
 from pathlib import Path
@@ -150,16 +151,20 @@ def scan_model_outcrop(
     grid_data["fault_snap_indices"] = fault_snaps
     grid_data["losses_sgd"] = losses_sgd
     grid_data["losses_outcrop"] = losses_out
+    del model, mapper
+    gc.collect()
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
     return grid_data
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="High-Res 2D Geological Outcrop Loss Landscape Scanner.")
+    parser = argparse.ArgumentParser(description="High-Res 2D Geological Outcrop Loss Landscape Scanner (RTX 3060 6GB safe).")
     parser.add_argument("--models", nargs="+", default=["mlp", "resnet18"], choices=["mlp", "resnet18"])
     parser.add_argument("--grid-size", type=int, default=41)
     parser.add_argument("--traj-steps", type=int, default=400)
     parser.add_argument("--snap-every", type=int, default=10)
-    parser.add_argument("--probe-batch-size", type=int, default=256)
+    parser.add_argument("--probe-batch-size", type=int, default=128)
     parser.add_argument("--batch-size", type=int, default=128)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--num-workers", type=int, default=default_num_workers())

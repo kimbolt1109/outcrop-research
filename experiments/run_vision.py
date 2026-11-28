@@ -10,6 +10,7 @@ Features:
 from __future__ import annotations
 
 import argparse
+import gc
 import math
 import sys
 import time
@@ -307,7 +308,7 @@ def train_one_run(
             if k not in ("fault_index_history", "ema_fault_index_history", "strike_dip_ratio_history")
         }
 
-    return {
+    out_record = {
         "model": model_name,
         "optimizer": opt_name,
         "seed": seed,
@@ -327,6 +328,11 @@ def train_one_run(
         "telemetry": telemetry,
         "history": history,
     }
+    del model, opt, scheduler
+    gc.collect()
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+    return out_record
 
 
 def aggregate_vision_results(

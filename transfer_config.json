@@ -1,5 +1,5 @@
 {
-  "_comment": "Two-way transfer configuration between PC-1 (Origin Prep Machine) and PC-2 (RTX 3060 12GB Execution Machine). GitHub transport is enabled as primary; archive_only ALWAYS executes as a guaranteed local backup.",
+  "_comment": "Two-way transfer configuration between PC-1 (Origin Prep Machine) and PC-2 (RTX 3060 6GB Execution Machine). GitHub transport is enabled as primary; archive_only ALWAYS executes as a guaranteed local backup.",
   "origin_pc": {
     "hostname": "DESKTOP-PK7H1PN",
     "username": "user",

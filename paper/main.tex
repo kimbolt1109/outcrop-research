@@ -205,7 +205,7 @@ Consider a smooth quadratic basin perturbed by a localized logistic fault cliff 
 \end{proposition}
 
 \paragraph{Complexity Analysis.}
-Table~\ref{tab:complexity} compares memory and compute scaling for $d$ parameters and subspace rank $r=2$. OUTCROP stores exactly four auxiliary parameter-sized tensors (\texttt{g\_prev}, \texttt{s\_prev}, \texttt{u1\_state}, \texttt{u2\_state}, i.e.\ $2r\cdot d = 4d$ floats, $\approx 179$~MB FP32 on PreAct-ResNet-18, or $1.45\%$ of an RTX~3060's $12$~GB VRAM) plus $15$ scalar floats, executes $O(1)$ $3\times 3$/$2\times 2$ scalar linear algebra, and performs zero extra forward/backward passes on normal steps (vs.\ SAM's unconditional $2\times$ pass cost).
+Table~\ref{tab:complexity} compares memory and compute scaling for $d$ parameters and subspace rank $r=2$. OUTCROP stores exactly four auxiliary parameter-sized tensors (\texttt{g\_prev}, \texttt{s\_prev}, \texttt{u1\_state}, \texttt{u2\_state}, i.e.\ $2r\cdot d = 4d$ floats, $\approx 179$~MB FP32 on PreAct-ResNet-18, or $2.9\%$ of an RTX~3060's $6$~GB VRAM) plus $15$ scalar floats, executes $O(1)$ $3\times 3$/$2\times 2$ scalar linear algebra, and performs zero extra forward/backward passes on normal steps (vs.\ SAM's unconditional $2\times$ pass cost).
 
 \begin{table}[t]
 % THEORY_TABLE
@@ -266,12 +266,12 @@ SAM-SGD & \vnum{synthetic.best_lr_summary.syncline_valley.SAM-SGD.steps_to_targe
     \label{fig:synthetic}
 \end{figure}
 
-\subsection{Tier 2: CIFAR-10 Vision Benchmarks (RTX 3060 12GB)}
+\subsection{Tier 2: CIFAR-10 Vision Benchmarks (RTX 3060 6GB)}
 {{PENDING_3060_RESULT}}
 
 \begin{table}[t]
 \centering
-\caption{\textbf{Tier 2 Vision Benchmarks on CIFAR-10 (Multi-Seed Mean $\pm$ Std, RTX 3060 12GB AMP).}}
+\caption{\textbf{Tier 2 Vision Benchmarks on CIFAR-10 (Multi-Seed Mean $\pm$ Std, RTX 3060 6GB AMP).}}
 \label{tab:vision}
 \small
 \begin{tabular}{llcccc}

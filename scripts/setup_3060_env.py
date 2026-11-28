@@ -122,26 +122,29 @@ def main() -> None:
     latex = detect_latex_tools()
     syn = check_stage_a_synthetic(ROOT / "results")
 
+    vram_gb = float(hw.get("gpu_vram_gb") or 0.0)
+    vram_tier = "12gb+" if vram_gb >= 10.0 else ("6gb" if vram_gb >= 5.0 else "low_or_cpu")
     profile = {
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "hardware": hw,
+        "vram_tier": vram_tier,
         "packages": pkgs,
         "latex": latex,
         "stage_a_synthetic": syn,
-        "rtx3060_ready": bool(hw["cuda_available"] and hw["gpu_vram_gb"] >= 10.0 and not pkgs["missing"]),
+        "rtx3060_ready": bool(hw["cuda_available"] and vram_gb >= 5.0 and not pkgs["missing"]),
     }
     save_json(profile, args.output)
 
     print("=== PC-2 Environment Profile ===")
     print(f"  Host / OS    : {hw['hostname']} ({hw['os']} {hw['os_release']})")
     print(f"  Python/Torch : {hw['python_version']} / {hw['torch_version']} (CUDA={hw['cuda_version']})")
-    print(f"  GPU          : {hw['gpu_name']} ({hw['gpu_vram_gb']} GB VRAM, BF16={hw['bf16_supported']})")
+    print(f"  GPU          : {hw['gpu_name']} ({hw['gpu_vram_gb']} GB VRAM, tier={vram_tier}, BF16={hw['bf16_supported']})")
     print(f"  Missing Pkgs : {pkgs['missing']}")
     print(f"  LaTeX Engine : {latex['preferred_engine']}")
     print(f"  Tier 1 Synth : valid={syn['valid']} (seeds={syn.get('num_seeds', 0)})")
     print(f"  Saved Profile: {args.output}")
     if not hw["cuda_available"]:
-        print("[WARN] CUDA GPU not detected! Heavy Stage B training expects an NVIDIA RTX 3060 12GB.")
+        print("[WARN] CUDA GPU not detected! Heavy Stage B training expects an NVIDIA RTX 3060 6GB+ GPU.")
 
 
 if __name__ == "__main__":

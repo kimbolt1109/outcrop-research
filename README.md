@@ -1,6 +1,6 @@
 # OUTCROP — Geological-Map Inspired Subspace Optimization & Fault-Aware Loss Landscape Analysis
 
-> **For the PC-2 (NVIDIA RTX 3060 12GB) Autonomous Agent:**  
+> **For the PC-2 (NVIDIA RTX 3060 6GB) Autonomous Agent:**  
 > Start immediately by reading and executing **[HANDOFF_TO_3060_AGENT.md](HANDOFF_TO_3060_AGENT.md)** from Phase **B0** through Phase **B6** without stopping. When finished, `python scripts/return_to_origin.py` automatically audits all deliverables, verifies paper numbers against JSON logs, commits all results/figures/paper artifacts to branch `results/rtx3060-complete`, and pushes them back to this GitHub repository.
 
 ---
@@ -21,10 +21,10 @@
     - `OUTCROP-SGD`: **19.0** mean steps to target (fastest of 7 optimizers; 1.95× faster than `SGD+Momentum`, 2.83× faster on the $35^\circ$-rotated $\kappa=120$ Syncline Valley).
     - `OUTCROP-AdamW`: **25.8** mean steps (27% faster than `AdamW`'s 35.5) with **100.0%** learning-rate stability across all 52 landscape–LR cells.
   - Paper anti-hallucination verification (`scripts/verify_paper_numbers.py`): 61 Tier 1 `\vnum` tags verified against JSON; strict mode enforces zero `{{PENDING_3060_RESULT}}` placeholders for Stage B.
-- **Stage B (PC-2 RTX 3060 12GB): READY TO EXECUTE**
+- **Stage B (PC-2 RTX 3060 6GB): READY TO EXECUTE**
   - See [HANDOFF_TO_3060_AGENT.md](HANDOFF_TO_3060_AGENT.md) and [RESEARCH_STATE.md](RESEARCH_STATE.md).
 
-## Quick Start on PC-2 (RTX 3060 12GB)
+## Quick Start on PC-2 (RTX 3060 6GB)
 
 ```bash
 git clone https://github.com/kimbolt1109/outcrop-research.git

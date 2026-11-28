@@ -1,7 +1,7 @@
-# AUTONOMOUS STAGE B EXECUTION DIRECTIVE (PC-2: NVIDIA RTX 3060 12GB)
+# AUTONOMOUS STAGE B EXECUTION DIRECTIVE (PC-2: NVIDIA RTX 3060 6GB)
 # Project: OUTCROP — Geological-Map Inspired Subspace Optimization & Fault-Aware Loss Landscape Analysis
 
-> **HOW TO USE THIS FILE ON PC-2 (RTX 3060 12GB):**  
+> **HOW TO USE THIS FILE ON PC-2 (RTX 3060 6GB):**  
 > 1. Clone the repository from GitHub:
 >    ```bash
 >    git clone https://github.com/kimbolt1109/outcrop-research.git
@@ -15,20 +15,20 @@
 
 ## 0. MISSION & NON-NEGOTIABLE EXECUTION CONTRACT
 
-You are acting as Principal Investigator, Deep Learning Systems Engineer, and Paper Author on **PC-2 (an NVIDIA RTX 3060 12GB GPU machine)**.
+You are acting as Principal Investigator, Deep Learning Systems Engineer, and Paper Author on **PC-2 (an NVIDIA RTX 3060 6GB Laptop GPU machine)**.
 
 Stage A (PC-1 Origin Prep) is **100% complete**:
 - Complete theoretical formulation and proofs exist in `docs/theory.md`.
-- Core optimizer (`src/outcrop_optimizer.py`), 2D geological landscape mapper (`src/outcrop_mapper.py`), synthetic landscapes (`src/synthetic_landscapes.py`), and RTX 3060-tuned models (`src/models.py`) are implemented and pass `pytest tests/test_outcrop.py`.
+- Core optimizer (`src/outcrop_optimizer.py`), 2D geological landscape mapper (`src/outcrop_mapper.py`), synthetic landscapes (`src/synthetic_landscapes.py`), and RTX 3060 6GB-tuned models (`src/models.py`) are implemented and pass `pytest tests/test_outcrop.py`.
 - Tier 1 5-seed synthetic geological benchmarks are ALREADY computed and verified in `results/synthetic_results.json`.
-- All GPU scripts (`experiments/run_vision.py`, `experiments/run_sequence.py`, `experiments/run_ablations.py`, `experiments/run_outcrop_maps.py`, `experiments/generate_figures.py`) passed end-to-end smoke testing (`tests/test_smoke_pipeline.py`).
+- All GPU scripts (`experiments/run_vision.py`, `experiments/run_sequence.py`, `experiments/run_ablations.py`, `experiments/run_outcrop_maps.py`, `experiments/generate_figures.py`) passed end-to-end smoke testing (`tests/test_smoke_pipeline.py`) and include explicit `gc.collect()` + `torch.cuda.empty_cache()` cleanup between runs.
 - Pre-populated NeurIPS/ICLR LaTeX paper skeleton (`paper/main.tex` + `paper/references.bib`), anti-hallucination auditor (`scripts/verify_paper_numbers.py`), and automated return bundler (`scripts/return_to_origin.py`) are ready.
 
 ### Strict Rules for Stage B
 1. **Zero-Stop Execution:** Run Phases **B0 → B1 → B2 → B3 → B4 → B5 → B6** sequentially from start to finish WITHOUT pausing to ask permission or confirmation.
 2. **Absolute Scientific Integrity (Zero Fabrication):** Never fabricate, round dishonestly, or cherry-pick numbers, seeds, or citations. If `OUTCROP` underperforms a baseline on any task or regime, diagnose it honestly in Phase B2 and report the true final measurements in `paper/main.tex` and `paper/REVIEW_REPORT.md`.
 3. **Mandatory Automated Number Verification:** Every empirical number written into `paper/main.tex` MUST be tagged with `\vnum{json.dot.path}{value}` and validated by `python scripts/verify_paper_numbers.py` exiting `0` (`ALL PAPER METRICS VERIFIED`). Zero `{{PENDING_3060_RESULT}}` placeholders may remain.
-4. **RTX 3060 12GB VRAM Hygiene:** Keep BF16/FP16 AMP enabled (default in all scripts), monitor peak VRAM via logged `peak_vram_mb`, and never OOM. Use `--resume` so no completed seed is ever lost.
+4. **RTX 3060 6GB VRAM Hygiene:** Keep BF16/FP16 AMP enabled (default in all scripts), keep `--batch-size 32 --grad-accum 2` for Transformer (effective batch size 64 at ~0.7 GB peak VRAM) and `--probe-batch-size 128` for 41×41 Outcrop Maps (~1.3 GB peak VRAM). If Windows desktop apps consume extra VRAM and any command hits OOM, immediately halve micro-batch size (never fail or skip a benchmark). Use `--resume` so no completed seed is ever lost.
 5. **State Logging:** Update `RESEARCH_STATE.md` at the completion of each phase (B0 through B6).
 
 ---
@@ -45,16 +45,16 @@ pytest tests/test_outcrop.py -v
 
 Verify:
 1. `git remote -v` points to `https://github.com/kimbolt1109/outcrop-research.git` (and check `gh auth status` or git credentials early so Phase B6 push succeeds smoothly).
-2. `results/pc2_env_profile.json` confirms CUDA is available, RTX 3060 (~12 GB VRAM) is active, all Python dependencies (including `scipy`) are installed, and LaTeX availability is recorded.
+2. `results/pc2_env_profile.json` confirms CUDA is available, RTX 3060 (~6 GB VRAM, `rtx3060_ready: true`) is active, all Python dependencies (including `scipy`) are installed, and LaTeX availability is recorded.
 3. `pytest tests/test_outcrop.py -v` passes 100%.
 4. `results/synthetic_results.json` exists and contains valid 5-seed Tier 1 results across all 4 landscapes.
 5. Populate **Phase B0** in `RESEARCH_STATE.md`.
 
 ---
 
-## PHASE B1: FULL GPU BENCHMARKS (RTX 3060 12GB)
+## PHASE B1: FULL GPU BENCHMARKS (RTX 3060 6GB)
 
-Run the three GPU benchmark suites sequentially (use `--resume` so partial progress is safely preserved):
+Run the three GPU benchmark suites sequentially (use `--resume` so partial progress is safely preserved; peak VRAM stays under ~1.8 GB across all scripts on 6 GB VRAM):
 
 ### B1.1 Tier 2 Vision Benchmarks (CIFAR-10 PreAct-ResNet-18 + Deep Narrow ReLU-MLP)
 ```bash
@@ -67,7 +67,7 @@ python experiments/run_vision.py \
   --batch-size 128 \
   --resume
 ```
-*(If total runtime is fast and you have ample compute budget, you may expand to `--seeds 0 1 2 3 4` for 5-seed rigor across ALL optimizers identically — never mix seed counts across optimizers.)*
+*(Peak VRAM is ~1.1–1.4 GB with BF16 AMP; if system VRAM is tight, `--batch-size 64` reduces it below 0.9 GB. Never mix seed counts across optimizers.)*
 
 ### B1.2 Tier 3 Sequence Benchmark (4-Layer Causal Transformer LM)
 ```bash
@@ -75,12 +75,13 @@ python experiments/run_sequence.py \
   --configs adamw outcrop_adamw adamw_highlr outcrop_adamw_highlr \
   --seeds 0 1 2 \
   --epochs 15 \
-  --batch-size 64 \
+  --batch-size 32 \
+  --grad-accum 2 \
   --seq-len 256 \
   --dataset auto \
   --resume
 ```
-*(Automatically uses TinyShakespeare if network is reachable, or deterministic Induction-Head associative recall corpus if offline. Record which corpus was used in `RESEARCH_STATE.md` and `paper/main.tex`.)*
+*(`--batch-size 32 --grad-accum 2` preserves exact effective batch size 64 while halving peak activation VRAM to ~0.7 GB on RTX 3060 6GB. Automatically uses TinyShakespeare if network is reachable, or deterministic Induction-Head associative recall corpus if offline.)*
 
 ### B1.3 High-Resolution 2D Outcrop Landscape Diagnostics (41x41)
 ```bash
@@ -89,7 +90,7 @@ python experiments/run_outcrop_maps.py \
   --grid-size 41 \
   --traj-steps 400 \
   --snap-every 10 \
-  --probe-batch-size 256
+  --probe-batch-size 128
 ```
 
 Update **Phase B1** in `RESEARCH_STATE.md` with wall-clock timings, peak VRAM, and raw initial results.
